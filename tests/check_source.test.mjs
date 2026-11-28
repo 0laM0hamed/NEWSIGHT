@@ -6,17 +6,19 @@ import { checkSource } from "../app/check_source.mjs";
 const pageUrl = "https://erasmus-plus.ec.europa.eu/opportunities/individuals/students/erasmus-mundus-joint-masters";
 
 function mockResponse(url, body, contentType) {
-  const response = new Response(body, {
-    status: 200,
-    headers: { "content-type": contentType },
-  });
-  Object.defineProperty(response, "url", { value: url });
-  return response;
+  return {
+    response: {
+      url,
+      status: 200,
+      ok: true,
+      headers: new Headers({ "content-type": contentType }),
+    },
+    text: body,
+  };
 }
 
 test("HTML extraction removes navigation, date, and advertisement noise", async () => {
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = async (url) => mockResponse(
+  const fetcher = async (url) => mockResponse(
     String(url),
     `<!doctype html>
       <nav>Navigation noise</nav>
@@ -29,28 +31,23 @@ test("HTML extraction removes navigation, date, and advertisement noise", async 
       </main>`,
     "text/html",
   );
-  try {
-    const first = await checkSource(pageUrl);
-    const second = await checkSource(pageUrl);
-    assert.equal(first.kind, "html");
-    assert.match(first.clean_text, /Scholarship updates/);
-    assert.match(first.clean_text, /Applications are open/);
-    assert.doesNotMatch(first.clean_text, /Navigation noise|Updated yesterday|Ad noise|Script noise/);
-    assert.equal(first.hash, second.hash);
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+  const first = await checkSource(pageUrl, fetcher);
+  const second = await checkSource(pageUrl, fetcher);
+  assert.equal(first.kind, "html");
+  assert.match(first.clean_text, /Scholarship updates/);
+  assert.match(first.clean_text, /Applications are open/);
+  assert.doesNotMatch(first.clean_text, /Navigation noise|Updated yesterday|Ad noise|Script noise/);
+  assert.equal(first.hash, second.hash);
 });
 
 test("an advertised RSS feed is used before scraping page text", async () => {
-  const originalFetch = globalThis.fetch;
-  const feedUrl = "https://erasmus-plus.ec.europa.eu/news/feed.xml";
-  globalThis.fetch = async (input) => {
+  const feedUrl = "https://feeds.example.org/news/feed.xml";
+  const fetcher = async (input) => {
     const url = String(input);
     if (url === pageUrl) {
       return mockResponse(
         url,
-        '<link rel="alternate" type="application/rss+xml" href="/news/feed.xml"><main>Page fallback</main>',
+        `<link rel="alternate" type="application/rss+xml" href="${feedUrl}"><main>Page fallback</main>`,
         "text/html",
       );
     }
@@ -66,21 +63,48 @@ test("an advertised RSS feed is used before scraping page text", async () => {
       "application/rss+xml",
     );
   };
-  try {
-    const result = await checkSource(pageUrl);
-    assert.equal(result.kind, "rss");
-    assert.equal(result.feed_url, feedUrl);
-    assert.equal(result.items.length, 1);
-    assert.match(result.clean_text, /New scholarship/);
-    assert.doesNotMatch(result.clean_text, /Page fallback|2026/);
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+  const result = await checkSource(pageUrl, fetcher);
+  assert.equal(result.kind, "rss");
+  assert.equal(result.feed_url, feedUrl);
+  assert.equal(result.items.length, 1);
+  assert.match(result.clean_text, /New scholarship/);
+  assert.doesNotMatch(result.clean_text, /Page fallback|2026/);
 });
 
-test("unsupported hosts are rejected before fetching", async () => {
+test("public HTTPS sources outside Erasmus are accepted", async () => {
+  const url = "https://example.org/scholarships";
+  const result = await checkSource(
+    url,
+    async (input) => mockResponse(String(input), "<main><p>Open applications.</p></main>", "text/html"),
+  );
+  assert.equal(result.url, url);
+  assert.match(result.clean_text, /Open applications/);
+});
+
+test("non-HTTPS and private IP sources are rejected before fetching", async () => {
+  let fetchCalled = false;
+  const fetcher = async () => {
+    fetchCalled = true;
+    return mockResponse("https://example.org", "<main>content</main>", "text/html");
+  };
   await assert.rejects(
-    checkSource("https://example.com/scholarships"),
-    /Only HTTPS pages on erasmus-plus\.ec\.europa\.eu are supported/,
+    checkSource("http://example.org/scholarships", fetcher),
+    /Only public HTTPS source URLs/,
+  );
+  await assert.rejects(
+    checkSource("https://127.0.0.1/scholarships", fetcher),
+    /Private and local network addresses/,
+  );
+  await assert.rejects(
+    checkSource("https://169.254.169.254/latest/meta-data", fetcher),
+    /Private and local network addresses/,
+  );
+  assert.equal(fetchCalled, false);
+});
+
+test("hostnames resolving to loopback are blocked before connecting", async () => {
+  await assert.rejects(
+    checkSource("https://localhost"),
+    /Source host must resolve only to public IP addresses/,
   );
 });

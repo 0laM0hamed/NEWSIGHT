@@ -16,7 +16,12 @@ config = context.config
 
 
 load_dotenv()
-config.set_main_option("sqlalchemy.url", os.environ["DATABASE_URL"].replace("%","%%"))
+database_url = os.environ["DATABASE_URL"].strip()
+if database_url.startswith("postgres://"):
+    database_url = "postgresql+asyncpg://" + database_url[len("postgres://"):]
+elif database_url.startswith("postgresql://"):
+    database_url = "postgresql+asyncpg://" + database_url[len("postgresql://"):]
+config.set_main_option("sqlalchemy.url", database_url.replace("%","%%"))
 
 
 # Interpret the config file for Python logging.

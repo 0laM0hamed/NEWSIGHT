@@ -1,0 +1,69 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Preview source</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-gray-50 p-8">
+  <main class="max-w-3xl mx-auto bg-white p-6 rounded shadow">
+    <a href="/sources" class="text-blue-600">&larr; Manage sources</a>
+    <h1 class="text-xl font-bold mt-3">Preview source</h1>
+
+    {% if error %}
+      <p class="mt-4 rounded bg-red-50 p-3 text-red-700">{{ error }}</p>
+    {% endif %}
+
+    <form method="post" action="/sources/preview" class="mt-5 space-y-3">
+      <label class="block text-sm">
+        Source name
+        <input name="name" required maxlength="200" value="{{ form_data.name }}" class="border p-2 w-full">
+      </label>
+      <label class="block text-sm">
+        Page URL
+        <input name="url" type="url" required value="{{ form_data.url }}" class="border p-2 w-full">
+      </label>
+      <label class="block text-sm">
+        Alert keywords (optional, comma-separated)
+        <input name="keywords" maxlength="1000" value="{{ form_data.keywords }}" class="border p-2 w-full">
+      </label>
+      <button class="bg-gray-700 text-white px-4 py-2 rounded">Refresh preview</button>
+    </form>
+
+    {% if preview %}
+      <section class="mt-8 border-t pt-5">
+        <h2 class="font-bold text-lg">{{ form_data.name }}</h2>
+        <a class="text-sm text-blue-600 break-all" href="{{ preview.url }}">{{ preview.url }}</a>
+        <p class="mt-2 text-sm text-gray-600">Content type: {{ preview.kind }}</p>
+        {% if preview.feed_url %}
+          <p class="mt-1 text-sm text-gray-600 break-all">Feed: {{ preview.feed_url }}</p>
+        {% endif %}
+
+        {% if preview["items"] %}
+          <h3 class="mt-5 font-semibold">Recent feed items</h3>
+          <ul class="mt-2 space-y-3">
+            {% for item in preview["items"] %}
+              <li class="rounded border p-3">
+                <a class="font-medium text-blue-700" href="{{ item.link }}">{{ item.title }}</a>
+                {% if item.content %}
+                  <p class="mt-1 whitespace-pre-wrap text-sm text-gray-700">{{ item.content }}</p>
+                {% endif %}
+              </li>
+            {% endfor %}
+          </ul>
+        {% else %}
+          <h3 class="mt-5 font-semibold">Page content</h3>
+          <pre class="mt-2 max-h-96 overflow-auto whitespace-pre-wrap break-words rounded bg-gray-50 p-3 text-sm">{{ preview.clean_text }}</pre>
+        {% endif %}
+
+        <form method="post" action="/sources" class="mt-5">
+          <input type="hidden" name="name" value="{{ form_data.name }}">
+          <input type="hidden" name="url" value="{{ form_data.url }}">
+          <input type="hidden" name="keywords" value="{{ form_data.keywords }}">
+          <button class="bg-blue-600 text-white px-4 py-2 rounded">Add this source</button>
+        </form>
+      </section>
+    {% endif %}
+  </main>
+</body>
+</html>

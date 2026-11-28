@@ -1,6 +1,7 @@
 import argparse
 import asyncio
 import difflib
+import hashlib
 import html
 import json
 import logging
@@ -8,7 +9,7 @@ import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from sqlalchemy import select
 
@@ -88,6 +89,62 @@ def make_email(source: Source, lines: list[str]) -> tuple[str, str, str]:
     return subject, body, text
 
 
+def make_source_error_email(source: Source) -> tuple[str, str, str]:
+    reason = source.last_error or "The website could not be reached."
+    subject = f"Source unavailable: {source.name}"
+    text = (
+        f"Sorry, we couldn't access {source.name}.\n"
+        f"{source.url}\n\nReason: {reason}\n\n"
+        "We'll try again during the next scheduled check."
+    )
+    body = (
+        f"<p>Sorry, we couldn't access "
+        f'<a href="{html.escape(source.url, quote=True)}">{html.escape(source.name)}</a>.</p>'
+        f"<p><strong>Reason:</strong></p><pre>{html.escape(reason)}</pre>"
+        "<p>We'll try again during the next scheduled check.</p>"
+    )
+    return subject, body, text
+
+
+async def send_pending_notifications(
+    source: Source,
+    recipient: str,
+    session: Any,
+    email_sender: Callable[..., str],
+) -> None:
+    statement = (
+        select(Notification, Item)
+        .join(Item, Notification.item_id == Item.id)
+        .where(
+            Notification.user_id == source.user_id,
+            Notification.sent_at.is_(None),
+            Item.source_id == source.id,
+        )
+        .order_by(Notification.id)
+    )
+    pending = (await session.execute(statement)).all()
+    for notification, item in pending:
+        subject, body, text = make_email(source, (item.content or "").splitlines())
+        await asyncio.to_thread(email_sender, recipient, subject, body, text)
+        notification.sent_at = datetime.now(timezone.utc)
+        await session.commit()
+
+
+async def send_pending_source_error(
+    source: Source,
+    recipient: str,
+    session: Any,
+    email_sender: Callable[..., str],
+) -> None:
+    if not source.last_error or source.last_error_email_sent_at is not None:
+        return
+
+    subject, body, text = make_source_error_email(source)
+    await asyncio.to_thread(email_sender, recipient, subject, body, text)
+    source.last_error_email_sent_at = datetime.now(timezone.utc)
+    await session.commit()
+
+
 async def check_one_source(
     source: Source,
     recipient: str,
@@ -95,7 +152,20 @@ async def check_one_source(
     fetcher: Callable[[str], dict[str, Any]] = fetch_source,
     email_sender: Callable[..., str] = send_email,
 ) -> str:
-    snapshot = await asyncio.to_thread(fetcher, source.url)
+    await send_pending_notifications(source, recipient, session, email_sender)
+    await send_pending_source_error(source, recipient, session, email_sender)
+    try:
+        snapshot = await asyncio.to_thread(fetcher, source.url)
+    except Exception as error:
+        reason = str(error).strip() or type(error).__name__
+        source.last_error = reason if len(reason) <= 2000 else reason[:1997] + "..."
+        await session.commit()
+        logger.warning("Source %s is inaccessible: %s", source.id, source.last_error)
+        await send_pending_source_error(source, recipient, session, email_sender)
+        return "source_error"
+
+    source.last_error = None
+    source.last_error_email_sent_at = None
     current_hash = snapshot["hash"]
     current_content = snapshot["clean_text"]
     checked_at = datetime.now(timezone.utc)
@@ -121,18 +191,37 @@ async def check_one_source(
         else changed_lines(source.last_content, current_content)
     )
     if alert_lines:
-        subject, body, text = make_email(source, alert_lines)
-        await asyncio.to_thread(email_sender, recipient, subject, body, text)
-        item = Item(
-            source_id=source.id,
-            title=f"Update detected: {source.name}",
-            link=f"{source.url}#snapshot-{current_hash}-{uuid4()}",
-            content="\n".join(alert_lines),
+        item_content = "\n".join(alert_lines)
+        fingerprint = hashlib.sha256(item_content.encode("utf-8")).hexdigest()
+        existing_item_id = await session.scalar(
+            select(Item.id)
+            .where(Item.source_id == source.id, Item.fingerprint == fingerprint)
+            .limit(1)
         )
-        session.add(item)
-        await session.flush()
-        session.add(Notification(user_id=source.user_id, item_id=item.id))
-        outcome = "alerted"
+        if existing_item_id is not None:
+            outcome = "duplicate"
+        else:
+            item = Item(
+                source_id=source.id,
+                fingerprint=fingerprint,
+                title=f"Update detected: {source.name}",
+                link=f"{source.url}#update-{fingerprint}",
+                content=item_content,
+            )
+            session.add(item)
+            await session.flush()
+            notification = Notification(
+                user_id=source.user_id,
+                item_id=item.id,
+                sent_at=None,
+            )
+            session.add(notification)
+            source.last_hash = current_hash
+            source.last_content = current_content
+            source.last_checked = checked_at
+            await session.commit()
+            await send_pending_notifications(source, recipient, session, email_sender)
+            return "alerted"
     else:
         outcome = "changed_without_keyword_match"
 
@@ -148,7 +237,9 @@ async def run_checks(user_id: UUID | None = None) -> dict[str, int]:
         "baseline": 0,
         "unchanged": 0,
         "alerted": 0,
+        "duplicate": 0,
         "changed_without_keyword_match": 0,
+        "source_error": 0,
         "failed": 0,
     }
 

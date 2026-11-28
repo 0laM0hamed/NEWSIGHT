@@ -1,8 +1,12 @@
-import logging
+import asyncio
+import ipaddress
 import json
-import uuid
-from pathlib import Path
+import logging
 import subprocess
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
 from urllib.parse import urlsplit
 
 from fastapi import Depends, Request, FastAPI
@@ -12,11 +16,11 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.check_sources import fetch_source
 from app.db import get_async_session
 from app.models import Source, User
 from app.schemas import UserCreate, UserRead
 from app.users import auth_backend, fastapi_users, optional_user
-import asyncio
 
 from app.mailer import send_email
 
@@ -39,9 +43,14 @@ def validate_source_url(url: str) -> str:
         port = parsed.port
     except ValueError as error:
         raise HTTPException(status_code=400, detail="Enter a valid source URL.") from error
+    try:
+        address = ipaddress.ip_address(parsed.hostname) if parsed.hostname else None
+    except ValueError:
+        address = None
     if (
         parsed.scheme != "https"
-        or parsed.hostname != "erasmus-plus.ec.europa.eu"
+        or not parsed.hostname
+        or (address is not None and not address.is_global)
         or parsed.username
         or parsed.password
         or port not in (None, 443)
@@ -49,7 +58,7 @@ def validate_source_url(url: str) -> str:
     ):
         raise HTTPException(
             status_code=400,
-            detail="Use an HTTPS Erasmus Mundus page on erasmus-plus.ec.europa.eu.",
+            detail="Use a public HTTPS page URL. Private and local network addresses are not allowed.",
         )
     return url.strip()
 
@@ -128,8 +137,90 @@ async def sources_page(
     )
 
 
+def source_preview_response(
+    request: Request,
+    form_data: dict[str, str],
+    preview: dict[str, Any] | None = None,
+    error: str | None = None,
+    status_code: int = 200,
+) -> HTMLResponse:
+    return templates.TemplateResponse(
+        request,
+        "source_preview.html",
+        {"form_data": form_data, "preview": preview, "error": error},
+        status_code=status_code,
+    )
+
+
+async def fetch_source_snapshot(url: str) -> dict[str, Any]:
+    try:
+        return await asyncio.to_thread(fetch_source, url)
+    except FileNotFoundError as error:
+        logger.exception("Node.js is required to fetch scholarship sources.")
+        raise HTTPException(
+            status_code=503, detail="Node.js is not available on the server."
+        ) from error
+    except subprocess.TimeoutExpired as error:
+        logger.error("Source fetch timed out.")
+        raise HTTPException(
+            status_code=504, detail="Fetching the source timed out. Please try again."
+        ) from error
+    except RuntimeError as error:
+        logger.warning("Source fetch failed: %s", error)
+        raise HTTPException(
+            status_code=502, detail=f"Could not fetch the source: {error}"
+        ) from error
+    except json.JSONDecodeError as error:
+        logger.exception("Source fetcher returned invalid JSON.")
+        raise HTTPException(
+            status_code=502, detail="The source fetcher returned invalid data."
+        ) from error
+
+
+@app.post("/sources/preview", response_class=HTMLResponse)
+async def preview_source(
+    request: Request,
+    name: str = Form(...),
+    url: str = Form(...),
+    keywords: str = Form(""),
+    user: User | None = Depends(optional_user),
+):
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+
+    form_data = {"name": name.strip(), "url": url.strip(), "keywords": keywords.strip()}
+    if not form_data["name"] or len(form_data["name"]) > 200:
+        return source_preview_response(
+            request, form_data, error="Source name must be 1-200 characters.", status_code=400
+        )
+    if len(form_data["keywords"]) > 1000:
+        return source_preview_response(
+            request,
+            form_data,
+            error="Keywords must be 1000 characters or fewer.",
+            status_code=400,
+        )
+
+    try:
+        form_data["url"] = validate_source_url(form_data["url"])
+    except HTTPException as error:
+        return source_preview_response(
+            request, form_data, error=error.detail, status_code=error.status_code
+        )
+
+    try:
+        preview = await fetch_source_snapshot(form_data["url"])
+    except HTTPException as error:
+        return source_preview_response(
+            request, form_data, error=error.detail, status_code=error.status_code
+        )
+
+    return source_preview_response(request, form_data, preview=preview)
+
+
 @app.post("/sources")
 async def add_source(
+    request: Request,
     name: str = Form(...),
     url: str = Form(...),
     keywords: str = Form(""),
@@ -138,18 +229,39 @@ async def add_source(
 ):
     if user is None:
         return RedirectResponse("/login", status_code=303)
-    name = name.strip()
-    keywords = keywords.strip()
-    if not name or len(name) > 200:
-        raise HTTPException(status_code=400, detail="Source name must be 1-200 characters.")
-    if len(keywords) > 1000:
-        raise HTTPException(status_code=400, detail="Keywords must be 1000 characters or fewer.")
+    form_data = {"name": name.strip(), "url": url.strip(), "keywords": keywords.strip()}
+    if not form_data["name"] or len(form_data["name"]) > 200:
+        return source_preview_response(
+            request, form_data, error="Source name must be 1-200 characters.", status_code=400
+        )
+    if len(form_data["keywords"]) > 1000:
+        return source_preview_response(
+            request,
+            form_data,
+            error="Keywords must be 1000 characters or fewer.",
+            status_code=400,
+        )
+    try:
+        form_data["url"] = validate_source_url(form_data["url"])
+    except HTTPException as error:
+        return source_preview_response(
+            request, form_data, error=error.detail, status_code=error.status_code
+        )
+    try:
+        snapshot = await fetch_source_snapshot(form_data["url"])
+    except HTTPException as error:
+        return source_preview_response(
+            request, form_data, error=error.detail, status_code=error.status_code
+        )
 
     source = Source(
         user_id=user.id,
-        name=name,
-        url=validate_source_url(url),
-        keywords=keywords,
+        name=form_data["name"],
+        url=form_data["url"],
+        keywords=form_data["keywords"],
+        last_hash=snapshot["hash"],
+        last_content=snapshot["clean_text"],
+        last_checked=datetime.now(timezone.utc),
     )
     session.add(source)
     await session.commit()
