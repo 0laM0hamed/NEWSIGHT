@@ -28,4 +28,6 @@ jobs:
           cache: npm
       - run: python -m pip install -r requirements.txt
       - run: npm ci
+      - run: python -m unittest discover -s tests -p "test_*.py"
+      - run: node --test tests/check_source.test.mjs
       - run: python -m app.check_sources

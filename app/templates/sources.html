@@ -9,22 +9,22 @@
   <main class="max-w-2xl mx-auto bg-white p-6 rounded shadow">
     <a href="/dashboard" class="text-blue-600">&larr; Dashboard</a>
     <h1 class="text-xl font-bold mt-3">Scholarship sources</h1>
-    <p class="mt-2 text-sm text-gray-600">Add Erasmus Mundus pages to check for changes. RSS or Atom is used when the page advertises a supported feed.</p>
+    <p class="mt-2 text-sm text-gray-600">Add public HTTPS pages to check for changes. RSS or Atom is used when the page advertises a supported feed. Private and local network addresses are not allowed.</p>
 
-    <form method="post" action="/sources" class="mt-5 space-y-3">
+    <form method="post" action="/sources/preview" class="mt-5 space-y-3">
       <label class="block text-sm">
         Source name
         <input name="name" required maxlength="200" class="border p-2 w-full" placeholder="Erasmus Mundus Joint Masters">
       </label>
       <label class="block text-sm">
         Page URL
-        <input name="url" type="url" required class="border p-2 w-full" placeholder="https://erasmus-plus.ec.europa.eu/opportunities/individuals/students/erasmus-mundus-joint-masters">
+        <input name="url" type="url" required class="border p-2 w-full" placeholder="https://www.example.com/scholarships">
       </label>
       <label class="block text-sm">
         Alert keywords (optional, comma-separated)
         <input name="keywords" maxlength="1000" class="border p-2 w-full" placeholder="scholarship, deadline, application">
       </label>
-      <button class="bg-blue-600 text-white px-4 py-2 rounded">Add source</button>
+      <button class="bg-blue-600 text-white px-4 py-2 rounded">Preview source</button>
     </form>
 
     <h2 class="font-bold mt-8">Your sources</h2>
