@@ -32,5 +32,6 @@ jobs:
         env:
           DATABASE_URL: postgresql+asyncpg://ci:ci@localhost/ci
           RESEND_API_KEY: re_test_key
+          SECRET: ci-test-secret
       - run: node --test tests/check_source.test.mjs
       - run: python -m app.check_sources
