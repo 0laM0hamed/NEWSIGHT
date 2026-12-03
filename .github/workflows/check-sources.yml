@@ -2,7 +2,7 @@ name: Check scholarship sources
 
 on:
   schedule:
-    - cron: "0 */3 * * *"
+    - cron: "17 */12 * * *"
   workflow_dispatch:
 
 jobs:
@@ -16,6 +16,9 @@ jobs:
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
       RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
       MAIL_FROM: ${{ secrets.MAIL_FROM }}
+      MAIL_PROVIDER: ${{ vars.MAIL_PROVIDER || 'resend' }}
+      MAIL_DEMO_MODE: ${{ vars.MAIL_DEMO_MODE || 'false' }}
+      DEMO_RECIPIENT: ${{ secrets.DEMO_RECIPIENT }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -32,6 +35,9 @@ jobs:
         env:
           DATABASE_URL: postgresql+asyncpg://ci:ci@localhost/ci
           RESEND_API_KEY: re_test_key
+          MAIL_FROM: onboarding@resend.dev
+          MAIL_PROVIDER: resend
+          MAIL_DEMO_MODE: "false"
           SECRET: ci-test-secret
       - run: node --test tests/check_source.test.mjs
       - run: python -m app.check_sources

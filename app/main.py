@@ -22,7 +22,7 @@ from app.models import Source, User
 from app.schemas import UserCreate, UserRead
 from app.users import auth_backend, fastapi_users, optional_user
 
-from app.mailer import send_email
+from app.mailer import is_email_send_success, send_email
 
 logger = logging.getLogger(__name__)
 
@@ -301,14 +301,16 @@ async def test_email(user: User | None = Depends(optional_user)):
         return RedirectResponse("/login", status_code=303)
     try:
         # the Resend SDK is synchronous, so run it in a thread
-        await asyncio.to_thread(
+        result = await asyncio.to_thread(
             send_email,
             user.email,
             "Test email from Topic Tracker",
             "<p>It works! Your alerts will arrive like this.</p>",
             "It works! Your alerts will arrive like this.",
         )
+        if not is_email_send_success(str(result)):
+            return RedirectResponse("/dashboard?email=failed", status_code=303)
     except Exception:
-        logger.exception("Test email to user %s failed", user.id)
+        logger.exception("Test email delivery raised an unexpected exception")
         return RedirectResponse("/dashboard?email=failed", status_code=303)
     return RedirectResponse("/dashboard?email=sent", status_code=303)
