@@ -14,7 +14,7 @@ from uuid import UUID
 from sqlalchemy import select
 
 from app.db import SessionLocal, engine
-from app.mailer import send_email
+from app.mailer import is_email_send_success, send_email
 from app.models import Item, Notification, Source, User
 
 logger = logging.getLogger(__name__)
@@ -125,7 +125,9 @@ async def send_pending_notifications(
     pending = (await session.execute(statement)).all()
     for notification, item in pending:
         subject, body, text = make_email(source, (item.content or "").splitlines())
-        await asyncio.to_thread(email_sender, recipient, subject, body, text)
+        result = await asyncio.to_thread(email_sender, recipient, subject, body, text)
+        if not is_email_send_success(str(result)):
+            return
         notification.sent_at = datetime.now(timezone.utc)
         await session.commit()
 
@@ -140,7 +142,9 @@ async def send_pending_source_error(
         return
 
     subject, body, text = make_source_error_email(source)
-    await asyncio.to_thread(email_sender, recipient, subject, body, text)
+    result = await asyncio.to_thread(email_sender, recipient, subject, body, text)
+    if not is_email_send_success(str(result)):
+        return
     source.last_error_email_sent_at = datetime.now(timezone.utc)
     await session.commit()
 
